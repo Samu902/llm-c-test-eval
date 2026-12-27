@@ -8,3 +8,6 @@ __pycache__/
 # input generato dalla fase 0 di preprocessing di TACLe Bench
 inputs/src
 inputs/metadata.jsonl
+
+# altro
+appunti.txt
