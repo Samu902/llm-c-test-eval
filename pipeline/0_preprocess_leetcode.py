@@ -8,6 +8,24 @@ from pathlib import Path
 from tree_sitter import Language, Parser
 import tree_sitter_c as tsc
 
+"""
+Preprocessa i progetti C presenti in `inputs/leetcode/<progetto>` e genera
+i sorgenti normalizzati e il relativo file JSONL di metadati.
+
+Operazioni eseguite:
+- Rimuove `sources_dir` e `out` prima di rigenerarli.
+- Seleziona solo progetti con un singolo file `.c` e nessun `.h` (ignorando
+  file nascosti e lasciando fuori eventuali `.cc`).
+- Normalizza le interruzioni di riga, rimuove i commenti preservando i numeri
+  di riga e applica `clang-format` (con stile predefinito o file esterno).
+- Verifica sintassi e compilazione oggetto con `gcc` (`-fsyntax-only` e `-c`).
+- Filtra i sorgenti che espongono una firma `main` con argomenti esterni
+  (`argc`/`argv`).
+- Estrae `original_id` (intero nel JSONL, con zeri iniziali preservati nel
+  nome del file `.c`) e `task_title` dal nome cartella, calcola blocchi,
+  complessità e `target_lines` tramite `tree-sitter`, e scrive il JSONL.
+"""
+
 LANGUAGE = Language(tsc.language())
 PARSER = Parser(LANGUAGE)
 
