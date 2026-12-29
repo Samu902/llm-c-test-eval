@@ -1,0 +1,8 @@
+Obiettivo: punta alla massima branch coverage possibile (coprendo sia il ramo vero che quello falso di if, else if, switch/case, operatori ternari e condizioni composte con &&/|| ove raggiungibili) su target_lines e sui blocchi indicati, con un numero ragionevole di test.
+
+Titolo: {task_title}
+Target lines: {target_lines}
+Blocchi (sintesi): {blocks_summary}
+
+Sorgente C (con numeri di riga):
+{source_with_lineno}

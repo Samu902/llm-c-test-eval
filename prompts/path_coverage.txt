@@ -1,0 +1,8 @@
+Obiettivo: punta alla massima path coverage possibile (esplorando combinazioni distinte di decisioni e percorsi esecutivi dall'ingresso all'uscita lungo target_lines e i blocchi indicati, evitando cicli ridondanti non necessari) con un numero ragionevole di test.
+
+Titolo: {task_title}
+Target lines: {target_lines}
+Blocchi (sintesi): {blocks_summary}
+
+Sorgente C (con numeri di riga):
+{source_with_lineno}

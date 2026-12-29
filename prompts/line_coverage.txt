@@ -1,0 +1,8 @@
+Obiettivo: punta alla massima line coverage possibile su target_lines con un numero ragionevole di test.
+
+Titolo: {task_title}
+Target lines: {target_lines}
+Blocchi (sintesi): {blocks_summary}
+
+Sorgente C (con numeri di riga):
+{source_with_lineno}
