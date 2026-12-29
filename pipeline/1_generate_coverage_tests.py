@@ -2,25 +2,43 @@ import argparse
 import json
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from tqdm import tqdm
+from dotenv import load_dotenv
 
-SYSTEM_PROMPT = (
-    "Sei un assistente di testing per programmi C con firma int main(int argc, char **argv). "
-    "Dato un sorgente C numerato e i metadati di copertura, genera in una sola risposta un "
-    "oggetto JSON valido con chiave 'tests': una lista di liste di stringhe, dove ogni lista "
-    "rappresenta gli argomenti argv[1..] (senza il nome del programma) di un caso di test. "
-    "Punta alla massima line coverage possibile su target_lines con un numero ragionevole di test. "
-    "Non includere markdown, commenti o testo fuori dal JSON."
-)
 
-USER_TEMPLATE = (
-    "Titolo: {task_title}\n"
-    "Target lines: {target_lines}\n"
-    "Blocchi (sintesi): {blocks_summary}\n\n"
-    "Sorgente C (con numeri di riga):\n{source_with_lineno}\n"
-)
+# reads variables from a .env file and sets them in os.environ
+load_dotenv()
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    backend: Literal["hf", "api"]
+    system_prompt: bool = True
+    base_url: str | None = None
+    load_in_4bit: bool | None = None
+
+
+MODELS: dict[str, ModelConfig] = {
+    "codellama/CodeLlama-7b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
+    "codellama/CodeLlama-13b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
+    "codellama/CodeLlama-34b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
+    "meta-llama/Meta-Llama-3-8B-Instruct": ModelConfig(backend="hf", system_prompt=True),
+    "bigcode/starcoder2-15b-instruct-v0.1": ModelConfig(backend="hf", system_prompt=False),
+    "google/gemma-1.1-2b-it": ModelConfig(backend="hf", system_prompt=True),
+    "google/gemma-1.1-7b-it": ModelConfig(backend="hf", system_prompt=False),
+    "google/codegemma-7b-it": ModelConfig(backend="hf", system_prompt=True),
+    "deepseek-ai/deepseek-coder-1.3b-instruct": ModelConfig(backend="hf", system_prompt=True),
+    "deepseek-ai/deepseek-coder-6.7b-instruct": ModelConfig(backend="hf", system_prompt=True),
+    "deepseek-ai/deepseek-coder-33b-instruct": ModelConfig(backend="hf", system_prompt=True),
+    "mistralai/Mistral-7B-Instruct-v0.2": ModelConfig(backend="hf", system_prompt=True),
+    "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False),
+    "Qwen/CodeQwen1.5-7B-Chat": ModelConfig(backend="hf", system_prompt=True),
+    # Esempio per aggiungere un modello via API:
+    # "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
+}
 
 
 def add_lineno(code: str) -> str:
@@ -31,6 +49,12 @@ def add_lineno(code: str) -> str:
 
 def sanitize_model_name(model_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", model_id.split("/")[-1])
+
+
+def load_prompt(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f"File di prompt non trovato: {path}")
+    return path.read_text(encoding="utf-8").strip()
 
 
 class LLMClient(Protocol):
@@ -185,18 +209,47 @@ def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str | None]:
     return tests, None
 
 
+def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> LLMClient:
+    no_system_role = (not cfg.system_prompt) or args.no_system_role
+    if cfg.backend == "hf":
+        load_in_4bit = args.load_in_4bit if cfg.load_in_4bit is None else cfg.load_in_4bit
+        return HuggingFaceClient(
+            model_id=model_id,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+            load_in_4bit=load_in_4bit,
+            no_system_role=no_system_role,
+        )
+
+    base_url = cfg.base_url or args.base_url
+    return OpenAICompatClient(
+        model=model_id,
+        base_url=base_url,
+        api_key=args.api_key,
+        temperature=args.temperature,
+        max_tokens=args.max_tokens,
+        no_system_role=no_system_role,
+        use_json_mode=not args.no_json_mode,
+    )
+
+
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Genera liste argv di test (1 prompt/task) per programmi C.")
     ap.add_argument("--metadata", type=Path, default=Path("inputs/leetcode_metadata.jsonl"))
+    ap.add_argument("--prompts-dir", type=Path, default=Path("prompts"), help="Cartella con system.txt e line_coverage.txt")
     ap.add_argument("--out-dir", type=Path, default=Path("predictions"))
-    ap.add_argument("--backend", choices=["hf", "api"], default="api")
-    ap.add_argument("--model", required=True, help="Model ID Hugging Face o nome modello API")
-    ap.add_argument("--base-url", default="http://localhost:11434/v1", help="Base URL OpenAI-compatible")
+    ap.add_argument(
+        "--model",
+        nargs="+",
+        default=None,
+        help="Uno o più modelli in MODELS (default: tutti i modelli in MODELS)",
+    )
+    ap.add_argument("--base-url", default="http://localhost:11434/v1", help="Base URL OpenAI-compatible di fallback")
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--load-in-4bit", action="store_true")
-    ap.add_argument("--no-system-role", action="store_true", help="Fonde system prompt nel turno user")
+    ap.add_argument("--no-system-role", action="store_true", help="Forza fusione system prompt nel turno user")
     ap.add_argument("--no-json-mode", action="store_true", help="Disabilita response_format=json_object su API")
     ap.add_argument("--limit", type=int, default=None)
     return ap.parse_args()
@@ -204,28 +257,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    model_tag = sanitize_model_name(args.model)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = args.out_dir / f"argv_tests_{model_tag}.jsonl"
+    system_prompt = load_prompt(args.prompts_dir / "system.txt")
+    user_template = load_prompt(args.prompts_dir / "line_coverage.txt")
 
-    if args.backend == "hf":
-        client: LLMClient = HuggingFaceClient(
-            model_id=args.model,
-            temperature=args.temperature,
-            max_tokens=args.max_tokens,
-            load_in_4bit=args.load_in_4bit,
-            no_system_role=args.no_system_role,
-        )
-    else:
-        client = OpenAICompatClient(
-            model=args.model,
-            base_url=args.base_url,
-            api_key=args.api_key,
-            temperature=args.temperature,
-            max_tokens=args.max_tokens,
-            no_system_role=args.no_system_role,
-            use_json_mode=not args.no_json_mode,
-        )
+    selected_models = args.model if args.model is not None else list(MODELS.keys())
+    unknown = [m for m in selected_models if m not in MODELS]
+    if unknown:
+        raise ValueError(f"Modelli non presenti in MODELS: {', '.join(unknown)}")
 
     records = [
         json.loads(line)
@@ -235,52 +273,60 @@ def main() -> None:
     if args.limit is not None:
         records = records[: args.limit]
 
-    # Sovrascrive solo all'avvio della run, poi appende incrementalmente
-    with out_path.open("w", encoding="utf-8") as out_f:
-        for rec in tqdm(records, desc=model_tag):
-            src_path = Path(rec["source_file"])
-            src_code = src_path.read_text(encoding="utf-8", errors="replace")
+    args.out_dir.mkdir(parents=True, exist_ok=True)
 
-            blocks_summary = [
-                {"type": b.get("type"), "start": b.get("start"), "end": b.get("end")}
-                for b in rec.get("blocks", [])[:25]
-            ]
-            user_prompt = USER_TEMPLATE.format(
-                task_id=rec.get("task_id"),
-                original_id=rec.get("original_id"),
-                task_title=rec.get("task_title"),
-                difficulty=rec.get("difficulty"),
-                target_lines=rec.get("target_lines", []),
-                blocks_summary=json.dumps(blocks_summary, ensure_ascii=False),
-                source_with_lineno=add_lineno(src_code),
-            )
+    for model_id in selected_models:
+        cfg = MODELS[model_id]
+        model_tag = sanitize_model_name(model_id)
+        out_path = args.out_dir / f"argv_tests_{model_tag}.jsonl"
+        client = build_client(model_id, cfg, args)
 
-            raw_output = ""
-            error = None
-            tests: list[list[str]] = []
-            try:
-                raw_output = client.generate_json(SYSTEM_PROMPT, user_prompt)
-                tests, error = parse_argv_tests(raw_output)
-            except Exception as exc:
-                error = f"client_error: {exc}"
+        # Sovrascrive solo all'avvio della run del singolo modello, poi appende incrementalmente
+        with out_path.open("w", encoding="utf-8") as out_f:
+            for rec in tqdm(records, desc=model_tag):
+                src_path = Path(rec["source_file"])
+                src_code = src_path.read_text(encoding="utf-8", errors="replace")
 
-            row = {
-                "task_id": rec.get("task_id"),
-                "original_id": rec.get("original_id"),
-                "task_title": rec.get("task_title"),
-                "source_file": rec.get("source_file"),
-                "target_lines": rec.get("target_lines", []),
-                "model": args.model,
-                "backend": args.backend,
-                "num_tests": len(tests),
-                "tests": tests,
-                "error": error,
-                "raw_output": raw_output if error else None,
-            }
-            out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            out_f.flush()
+                blocks_summary = [
+                    {"type": b.get("type"), "start": b.get("start"), "end": b.get("end")}
+                    for b in rec.get("blocks", [])[:25]
+                ]
+                user_prompt = user_template.format(
+                    task_id=rec.get("task_id"),
+                    original_id=rec.get("original_id"),
+                    task_title=rec.get("task_title"),
+                    difficulty=rec.get("difficulty"),
+                    target_lines=rec.get("target_lines", []),
+                    blocks_summary=json.dumps(blocks_summary, ensure_ascii=False),
+                    source_with_lineno=add_lineno(src_code),
+                )
 
-    print(f"Salvato in {out_path}")
+                raw_output = ""
+                error = None
+                tests: list[list[str]] = []
+                try:
+                    raw_output = client.generate_json(system_prompt, user_prompt)
+                    tests, error = parse_argv_tests(raw_output)
+                except Exception as exc:
+                    error = f"client_error: {exc}"
+
+                row = {
+                    "task_id": rec.get("task_id"),
+                    "original_id": rec.get("original_id"),
+                    "task_title": rec.get("task_title"),
+                    "source_file": rec.get("source_file"),
+                    "target_lines": rec.get("target_lines", []),
+                    "model": model_id,
+                    "backend": cfg.backend,
+                    "num_tests": len(tests),
+                    "tests": tests,
+                    "error": error,
+                    "raw_output": raw_output if error else None,
+                }
+                out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                out_f.flush()
+
+        print(f"Salvato in {out_path}")
 
 
 if __name__ == "__main__":
