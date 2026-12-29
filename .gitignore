@@ -5,6 +5,8 @@ __pycache__/
 
 .vscode/
 
+huggingface/
+
 # input generato dalla fase 0 di preprocessing di TACLe Bench
 inputs/leetcode_src
 inputs/leetcode_metadata.jsonl
