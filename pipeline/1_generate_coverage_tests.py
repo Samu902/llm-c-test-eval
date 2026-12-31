@@ -400,7 +400,11 @@ def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description="Genera liste argv di test (1 prompt/task) per programmi C su criteri line, branch e path."
     )
-    ap.add_argument("--metadata", type=Path, default=Path("inputs/leetcode_metadata.jsonl"))
+    ap.add_argument(
+        "--metadata",
+        type=Path,
+        default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"),
+    )
     ap.add_argument(
         "--prompts-dir",
         type=Path,
