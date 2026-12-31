@@ -407,7 +407,12 @@ def parse_args() -> argparse.Namespace:
         default=Path("prompts"),
         help="Cartella con system.txt, line_coverage.txt, branch_coverage.txt e path_coverage.txt",
     )
-    ap.add_argument("--out-dir", type=Path, default=Path("predictions"))
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("outputs/1_generation"),
+        help="Cartella base dello stage 1 (sottocartelle <model_tag>/<criterion>_coverage_generated_tests.jsonl)",
+    )
     ap.add_argument(
         "--criteria",
         nargs="+",
@@ -466,7 +471,8 @@ def main() -> None:
 
         for criterion in args.criteria:
             user_template = templates[criterion]
-            out_path = args.out_dir / f"argv_tests_{criterion}_{model_tag}.jsonl"
+            out_path = args.out_dir / model_tag / f"{criterion}_coverage_generated_tests.jsonl"
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             done_ids = load_done_task_ids(out_path, criterion) if args.resume else set()
             mode = "a" if args.resume else "w"
 
