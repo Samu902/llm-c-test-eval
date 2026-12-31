@@ -10,6 +10,8 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+FALLBACK_SRC_DIR = Path("outputs/0_preprocessing/leetcode_src")
+
 
 def sanitize_name(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s.split("/")[-1])
@@ -31,8 +33,19 @@ def infer_criterion(row: dict, pred_path: Path) -> str:
     return m.group(1) if m else "line"
 
 
+def resolve_source_file(raw_path: str | None) -> Path | None:
+    if not raw_path:
+        return None
+    p = Path(raw_path)
+    if p.is_file():
+        return p.resolve()
+    fallback = FALLBACK_SRC_DIR / p.name
+    if fallback.is_file():
+        return fallback.resolve()
+    return None
+
+
 def parse_gcov_text_and_branches(gcov_path: Path) -> tuple[dict[int, int], int, int]:
-    """Estrae ({linea: hit}, branch_taken, branch_total) da un file .gcov testuale."""
     counts: dict[int, int] = {}
     br_total = 0
     br_taken = 0
@@ -81,7 +94,6 @@ def collect_gcov_metrics(
     br_taken = 0
     last_err = "gcov_no_counts"
 
-    # 1) Formato JSON (GCC recenti)
     for prefix in obj_prefixes:
         proc = subprocess.run(
             ["gcov", "-i", "-b", "--json-format", "-o", prefix, str(src_file)],
@@ -114,7 +126,6 @@ def collect_gcov_metrics(
         if err:
             last_err = err.splitlines()[-1]
 
-    # 2) Fallback testuale con -b
     for prefix in obj_prefixes:
         fb = subprocess.run(
             ["gcov", "-b", "-o", prefix, str(src_file)],
@@ -201,10 +212,10 @@ def instrument_c_for_traces(src: str, target_lines: set[int]) -> str:
 def evaluate_gcov_row(
     row: dict, criterion: str, timeout: float, gcc_flags: list[str]
 ) -> dict:
-    src_raw = row.get("source_file")
     target_lines = sorted({int(x) for x in row.get("target_lines", [])})
     tests = row.get("tests") or []
     pred_error = row.get("error")
+    parse_mode = row.get("parse_mode") or ("failed" if pred_error else "strict")
 
     out = {
         "model": row.get("model", "unknown"),
@@ -213,6 +224,7 @@ def evaluate_gcov_row(
         "task_id": row.get("task_id"),
         "original_id": row.get("original_id"),
         "task_title": row.get("task_title"),
+        "parse_mode": parse_mode,
         "num_tests": len(tests),
         "tests_executed": 0,
         "tests_non_zero": 0,
@@ -234,13 +246,12 @@ def evaluate_gcov_row(
         "error": None,
     }
 
-    if not src_raw or not Path(src_raw).is_file():
+    src_resolved = resolve_source_file(row.get("source_file"))
+    if src_resolved is None:
         out["error"] = "source_not_found"
         return out
 
-    src_resolved = Path(src_raw).resolve()
     tmp_dir = Path(tempfile.mkdtemp(prefix="c_cov_"))
-
     try:
         local_src = tmp_dir / src_resolved.name
         shutil.copy2(src_resolved, local_src)
@@ -317,10 +328,10 @@ def evaluate_gcov_row(
 
 
 def evaluate_path_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
-    src_raw = row.get("source_file")
     target_lines = {int(x) for x in row.get("target_lines", [])}
     tests = row.get("tests") or []
     pred_error = row.get("error")
+    parse_mode = row.get("parse_mode") or ("failed" if pred_error else "strict")
 
     res = {
         "model": row.get("model", "unknown"),
@@ -329,6 +340,7 @@ def evaluate_path_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
         "task_id": row.get("task_id"),
         "original_id": row.get("original_id"),
         "task_title": row.get("task_title"),
+        "parse_mode": parse_mode,
         "num_tests": len(tests),
         "tests_executed": 0,
         "tests_timed_out": 0,
@@ -340,13 +352,14 @@ def evaluate_path_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
         "error": None,
     }
 
-    if not src_raw or not Path(src_raw).is_file():
+    src_resolved = resolve_source_file(row.get("source_file"))
+    if src_resolved is None:
         res["error"] = "source_not_found"
         return res
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="c_path_"))
     try:
-        src_text = Path(src_raw).read_text(encoding="utf-8", errors="replace")
+        src_text = src_resolved.read_text(encoding="utf-8", errors="replace")
         inst_src = instrument_c_for_traces(src_text, target_lines)
         inst_file = tmp_dir / "inst.c"
         exe_file = tmp_dir / "prog_trace"
@@ -431,6 +444,8 @@ def summarize_criterion(criterion: str, rows: list[dict]) -> list[dict]:
             "model": model,
             "criterion": criterion,
             "num_tasks": n,
+            "strict_json_rate": round(sum(1 for r in rs if r.get("parse_mode") == "strict") / n, 6) if n else 0.0,
+            "extracted_json_rate": round(sum(1 for r in rs if r.get("parse_mode") == "extracted") / n, 6) if n else 0.0,
             "compile_ok_rate": round(sum(1 for r in rs if r["compile_ok"]) / n, 6) if n else 0.0,
             "valid_eval_rate": round(sum(1 for r in rs if r["error"] is None) / n, 6) if n else 0.0,
             "total_tests": sum(r["num_tests"] for r in rs),

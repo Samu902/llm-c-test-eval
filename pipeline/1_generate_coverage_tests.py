@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ CRITERIA_FILES: dict[Criterion, str] = {
     "branch": "branch_coverage.txt",
     "path": "path_coverage.txt",
 }
+FALLBACK_SRC_DIR = Path("outputs/0_preprocessing/leetcode_src")
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,18 @@ def sanitize_model_name(model_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", model_id.split("/")[-1])
 
 
+def resolve_source_file(raw_path: str | None) -> Path | None:
+    if not raw_path:
+        return None
+    p = Path(raw_path)
+    if p.is_file():
+        return p
+    fallback = FALLBACK_SRC_DIR / p.name
+    if fallback.is_file():
+        return fallback
+    return None
+
+
 def load_prompt(path: Path) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"File di prompt non trovato: {path}")
@@ -69,7 +83,6 @@ def load_prompt(path: Path) -> str:
 
 def is_transient_api_error(exc: Exception) -> bool:
     msg = str(exc).lower()
-    # Non riprovare su billing/quota esaurita, auth o modello inesistente
     non_retryable = (
         "no credits remaining",
         "insufficient_quota",
@@ -192,10 +205,27 @@ class HuggingFaceClient:
         if do_sample:
             gen_kwargs["temperature"] = self.temperature
 
+        t0 = time.perf_counter()
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+            torch.cuda.reset_peak_memory_stats()
+
         with torch.no_grad():
             outputs = self.model.generate(**inputs, **gen_kwargs)
 
-        gen_ids = outputs[0][inputs["input_ids"].shape[1] :]
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        elapsed = time.perf_counter() - t0
+
+        in_len = inputs["input_ids"].shape[1]
+        gen_ids = outputs[0][in_len:]
+        out_len = gen_ids.shape[0]
+        tok_s = out_len / elapsed if elapsed > 0 else 0.0
+        peak_mb = torch.cuda.max_memory_allocated() / (1024**2) if torch.cuda.is_available() else 0.0
+        print(
+            f"[HF] in={in_len} out={out_len} time={elapsed:.2f}s speed={tok_s:.1f} tok/s peak_vram={peak_mb:.0f} MiB",
+            file=sys.stderr,
+        )
         return self.tokenizer.decode(gen_ids, skip_special_tokens=True)
 
 
@@ -309,24 +339,47 @@ class GeminiClient:
         )
 
 
-def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str | None]:
+def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str, str | None]:
     text = raw_text.strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if fence:
-        text = fence.group(1)
-    else:
-        brace = re.search(r"\{.*\}", text, re.DOTALL)
-        if brace:
-            text = brace.group(0)
+    data = None
+    parse_mode = "failed"
 
+    # 1. Parsing diretto (JSON pulito)
     try:
         data = json.loads(text)
-    except Exception as exc:
-        return [], f"json_decode_error: {exc}"
+        parse_mode = "strict"
+    except Exception as direct_exc:
+        # 2. Fallback: fence ```json ... ``` o primo oggetto/array JSON valido
+        decoder = json.JSONDecoder()
+        candidates: list[str] = []
+        for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", text, re.DOTALL):
+            candidates.append(m.group(1).strip())
+        candidates.append(text)
+
+        for cand in candidates:
+            for i, ch in enumerate(cand):
+                if ch not in ("{", "["):
+                    continue
+                try:
+                    parsed, _ = decoder.raw_decode(cand[i:])
+                    if isinstance(parsed, dict) and "tests" in parsed:
+                        data = parsed
+                        parse_mode = "extracted"
+                        break
+                    if data is None and isinstance(parsed, (dict, list)):
+                        data = parsed
+                        parse_mode = "extracted"
+                except Exception:
+                    continue
+            if parse_mode == "extracted" and isinstance(data, dict) and "tests" in data:
+                break
+
+        if data is None:
+            return [], "failed", f"json_decode_error: {direct_exc}"
 
     raw_tests = data.get("tests") if isinstance(data, dict) else data
     if not isinstance(raw_tests, list):
-        return [], "missing_or_invalid_tests_list"
+        return [], "failed", "missing_or_invalid_tests_list"
 
     tests: list[list[str]] = []
     for case in raw_tests:
@@ -334,7 +387,7 @@ def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str | None]:
             tests.append(["" if v is None else str(v) for v in case])
         elif isinstance(case, str):
             tests.append([case])
-    return tests, None
+    return tests, parse_mode, None
 
 
 def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> LLMClient:
@@ -486,9 +539,28 @@ def main() -> None:
                     if args.resume and task_id is not None and str(task_id) in done_ids:
                         continue
 
-                    src_path = Path(rec["source_file"])
-                    src_code = src_path.read_text(encoding="utf-8", errors="replace")
+                    src_resolved = resolve_source_file(rec.get("source_file"))
+                    if src_resolved is None:
+                        row = {
+                            "task_id": task_id,
+                            "original_id": rec.get("original_id"),
+                            "task_title": rec.get("task_title"),
+                            "source_file": rec.get("source_file"),
+                            "target_lines": rec.get("target_lines", []),
+                            "criterion": criterion,
+                            "model": model_id,
+                            "backend": cfg.backend,
+                            "num_tests": 0,
+                            "tests": [],
+                            "parse_mode": "failed",
+                            "error": "source_not_found",
+                            "raw_output": None,
+                        }
+                        out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        out_f.flush()
+                        continue
 
+                    src_code = src_resolved.read_text(encoding="utf-8", errors="replace")
                     blocks_summary = [
                         {"type": b.get("type"), "start": b.get("start"), "end": b.get("end")}
                         for b in rec.get("blocks", [])[:25]
@@ -504,11 +576,12 @@ def main() -> None:
                     )
 
                     raw_output = ""
+                    parse_mode = "failed"
                     error = None
                     tests: list[list[str]] = []
                     try:
                         raw_output = client.generate_json(system_prompt, user_prompt)
-                        tests, error = parse_argv_tests(raw_output)
+                        tests, parse_mode, error = parse_argv_tests(raw_output)
                     except Exception as exc:
                         error = f"client_error: {exc}"
 
@@ -516,20 +589,21 @@ def main() -> None:
                         "task_id": task_id,
                         "original_id": rec.get("original_id"),
                         "task_title": rec.get("task_title"),
-                        "source_file": rec.get("source_file"),
+                        "source_file": str(src_resolved),
                         "target_lines": rec.get("target_lines", []),
                         "criterion": criterion,
                         "model": model_id,
                         "backend": cfg.backend,
                         "num_tests": len(tests),
                         "tests": tests,
+                        "parse_mode": parse_mode,
                         "error": error,
-                        "raw_output": raw_output if error else None,
+                        "raw_output": raw_output if (error or parse_mode == "extracted") else None,
                     }
                     out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
                     out_f.flush()
 
-            print(f"Salvato in {out_path}")
+            tqdm.write(f"Salvato in {out_path}")
 
 
 if __name__ == "__main__":

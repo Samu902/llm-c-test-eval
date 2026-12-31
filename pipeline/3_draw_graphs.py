@@ -29,6 +29,18 @@ def load_jsonl(path: Path) -> pd.DataFrame:
         )
     else:
         df["error_cat"] = "ok"
+
+    if "parse_mode" in df.columns:
+        pm = df["parse_mode"].fillna("strict").astype(str)
+    else:
+        pm = pd.Series("strict", index=df.index)
+
+    df["outcome_cat"] = np.where(
+        df["error_cat"] == "ok",
+        np.where(pm == "extracted", "ok_extracted", "ok_strict"),
+        df["error_cat"],
+    )
+
     df["task_label"] = df.apply(
         lambda r: f"{r.get('task_id', '?')}: {r.get('task_title') or r.get('original_id') or 'task'}",
         axis=1,
@@ -97,9 +109,12 @@ def plot_coverage_gcov(summary_df: pd.DataFrame, criterion: str, out_path: Path)
 def plot_errors(tasks_df: pd.DataFrame, criterion: str, out_path: Path, normalize: bool = False) -> None:
     df = tasks_df.copy()
     df["model_short"] = df["model"].map(short_model)
+    cat_col = "outcome_cat" if "outcome_cat" in df.columns else "error_cat"
 
-    ct = pd.crosstab(df["model_short"], df["error_cat"])
+    ct = pd.crosstab(df["model_short"], df[cat_col])
     preferred_order = [
+        "ok_strict",
+        "ok_extracted",
         "ok",
         "no_tests",
         "no_traces",
