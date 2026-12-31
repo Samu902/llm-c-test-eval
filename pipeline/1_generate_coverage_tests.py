@@ -5,23 +5,24 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
-from tqdm import tqdm
+
 from dotenv import load_dotenv
+from tqdm import tqdm
 
-
-# reads variables from a .env file and sets them in os.environ
+# Legge le variabili da un file .env e le imposta in os.environ
 load_dotenv()
 
 
 @dataclass(frozen=True)
 class ModelConfig:
-    backend: Literal["hf", "api"]
+    backend: Literal["hf", "api", "gemini"]
     system_prompt: bool = True
     base_url: str | None = None
     load_in_4bit: bool | None = None
 
 
 MODELS: dict[str, ModelConfig] = {
+    # Modelli locali Huggingface
     "codellama/CodeLlama-7b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
     "codellama/CodeLlama-13b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
     "codellama/CodeLlama-34b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
@@ -36,8 +37,10 @@ MODELS: dict[str, ModelConfig] = {
     "mistralai/Mistral-7B-Instruct-v0.2": ModelConfig(backend="hf", system_prompt=True),
     "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False),
     "Qwen/CodeQwen1.5-7B-Chat": ModelConfig(backend="hf", system_prompt=True),
-    # Esempio per aggiungere un modello via API:
-    # "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
+    # Modelli via API nativa Gemini:
+    "gemini-3.5-flash-lite": ModelConfig(backend="gemini", system_prompt=True),
+    # Modelli via API OpenAI-compatible:
+    "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
 }
 
 
@@ -181,6 +184,49 @@ class OpenAICompatClient:
         return resp.choices[0].message.content or ""
 
 
+class GeminiClient:
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None = None,
+        temperature: float = 0.0,
+        max_tokens: int = 1024,
+        no_system_role: bool = False,
+        use_json_mode: bool = True,
+    ):
+        from google import genai
+        from google.genai import types
+
+        self.model = model
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.no_system_role = no_system_role
+        self.use_json_mode = use_json_mode
+        self._types = types
+
+        resolved_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        self.client = genai.Client(api_key=resolved_key) if resolved_key else genai.Client()
+
+    def generate_json(self, system_prompt: str, user_prompt: str) -> str:
+        types = self._types
+        prompt = f"{system_prompt}\n\n{user_prompt}" if self.no_system_role else user_prompt
+        cfg_kwargs: dict = {
+            "temperature": self.temperature,
+            "max_output_tokens": self.max_tokens,
+        }
+        if not self.no_system_role:
+            cfg_kwargs["system_instruction"] = system_prompt
+        if self.use_json_mode:
+            cfg_kwargs["response_mime_type"] = "application/json"
+
+        resp = self.client.models.generate_content(
+            model=self.model,
+            contents=prompt,
+            config=types.GenerateContentConfig(**cfg_kwargs),
+        )
+        return resp.text or ""
+
+
 def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str | None]:
     text = raw_text.strip()
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
@@ -221,6 +267,16 @@ def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> L
             no_system_role=no_system_role,
         )
 
+    if cfg.backend == "gemini":
+        return GeminiClient(
+            model=model_id,
+            api_key=args.api_key,
+            temperature=args.temperature,
+            max_tokens=args.max_tokens,
+            no_system_role=no_system_role,
+            use_json_mode=not args.no_json_mode,
+        )
+
     base_url = cfg.base_url or args.base_url
     return OpenAICompatClient(
         model=model_id,
@@ -231,6 +287,22 @@ def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> L
         no_system_role=no_system_role,
         use_json_mode=not args.no_json_mode,
     )
+
+
+def load_done_task_ids(out_path: Path) -> set[str]:
+    done: set[str] = set()
+    if not out_path.is_file():
+        return done
+    for line in out_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+            if rec.get("error") is None and rec.get("task_id") is not None:
+                done.add(str(rec["task_id"]))
+        except Exception:
+            continue
+    return done
 
 
 def parse_args() -> argparse.Namespace:
@@ -250,8 +322,9 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--max-tokens", type=int, default=1024)
     ap.add_argument("--load-in-4bit", action="store_true")
     ap.add_argument("--no-system-role", action="store_true", help="Forza fusione system prompt nel turno user")
-    ap.add_argument("--no-json-mode", action="store_true", help="Disabilita response_format=json_object su API")
+    ap.add_argument("--no-json-mode", action="store_true", help="Disabilita response_format=json_object / application/json")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--resume", action="store_true", help="Riprende dal file JSONL esistente saltando i task senza errore")
     return ap.parse_args()
 
 
@@ -279,11 +352,17 @@ def main() -> None:
         cfg = MODELS[model_id]
         model_tag = sanitize_model_name(model_id)
         out_path = args.out_dir / f"argv_tests_{model_tag}.jsonl"
+        done_ids = load_done_task_ids(out_path) if args.resume else set()
+        mode = "a" if args.resume else "w"
+
         client = build_client(model_id, cfg, args)
 
-        # Sovrascrive solo all'avvio della run del singolo modello, poi appende incrementalmente
-        with out_path.open("w", encoding="utf-8") as out_f:
+        with out_path.open(mode, encoding="utf-8") as out_f:
             for rec in tqdm(records, desc=model_tag):
+                task_id = rec.get("task_id")
+                if args.resume and task_id is not None and str(task_id) in done_ids:
+                    continue
+
                 src_path = Path(rec["source_file"])
                 src_code = src_path.read_text(encoding="utf-8", errors="replace")
 
@@ -292,7 +371,7 @@ def main() -> None:
                     for b in rec.get("blocks", [])[:25]
                 ]
                 user_prompt = user_template.format(
-                    task_id=rec.get("task_id"),
+                    task_id=task_id,
                     original_id=rec.get("original_id"),
                     task_title=rec.get("task_title"),
                     difficulty=rec.get("difficulty"),
@@ -311,7 +390,7 @@ def main() -> None:
                     error = f"client_error: {exc}"
 
                 row = {
-                    "task_id": rec.get("task_id"),
+                    "task_id": task_id,
                     "original_id": rec.get("original_id"),
                     "task_title": rec.get("task_title"),
                     "source_file": rec.get("source_file"),
