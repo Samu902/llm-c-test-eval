@@ -16,6 +16,8 @@ def load_tasks(tasks_path: Path) -> pd.DataFrame:
     if not rows:
         raise ValueError(f"Nessun record trovato in {tasks_path}")
     df = pd.DataFrame(rows)
+    if "criterion" not in df.columns:
+        df["criterion"] = "line"
     df["error_cat"] = (
         df["error"]
         .fillna("ok")
@@ -35,9 +37,16 @@ def short_model(name: str) -> str:
     return str(name).split("/")[-1]
 
 
+def model_series_label(df: pd.DataFrame) -> pd.Series:
+    base = df["model"].map(short_model)
+    if "criterion" in df.columns and df["criterion"].nunique(dropna=True) > 1:
+        return base + " [" + df["criterion"].fillna("line").astype(str) + "]"
+    return base
+
+
 def plot_coverage(summary_df: pd.DataFrame, out_path: Path) -> None:
     df = summary_df.copy()
-    df["model_short"] = df["model"].map(short_model)
+    df["model_label"] = model_series_label(df)
     df = df.sort_values("micro_target_coverage", ascending=True)
 
     metrics = [
@@ -68,7 +77,7 @@ def plot_coverage(summary_df: pd.DataFrame, out_path: Path) -> None:
             )
 
     ax.set_yticks(y)
-    ax.set_yticklabels(df["model_short"])
+    ax.set_yticklabels(df["model_label"])
     ax.set_xlim(0, 112)
     ax.set_xlabel("Percentuale (%)")
     ax.set_title("Confronto Coverage e Validità per Modello")
@@ -81,9 +90,9 @@ def plot_coverage(summary_df: pd.DataFrame, out_path: Path) -> None:
 
 def plot_errors(tasks_df: pd.DataFrame, out_path: Path, normalize: bool = False) -> None:
     df = tasks_df.copy()
-    df["model_short"] = df["model"].map(short_model)
+    df["model_label"] = model_series_label(df)
 
-    ct = pd.crosstab(df["model_short"], df["error_cat"])
+    ct = pd.crosstab(df["model_label"], df["error_cat"])
     preferred_order = [
         "ok",
         "no_tests",
@@ -132,7 +141,7 @@ def plot_errors(tasks_df: pd.DataFrame, out_path: Path, normalize: bool = False)
 
 def plot_heatmap(tasks_df: pd.DataFrame, out_path: Path) -> None:
     df = tasks_df.copy()
-    df["model_short"] = df["model"].map(short_model)
+    df["model_label"] = model_series_label(df)
 
     task_order = (
         df[["task_id", "task_label"]]
@@ -140,10 +149,10 @@ def plot_heatmap(tasks_df: pd.DataFrame, out_path: Path) -> None:
         .sort_values("task_id", key=lambda s: pd.to_numeric(s, errors="coerce"))["task_label"]
         .tolist()
     )
-    model_order = sorted(df["model_short"].unique())
+    model_order = sorted(df["model_label"].unique())
 
     pivot = df.pivot_table(
-        index="model_short",
+        index="model_label",
         columns="task_label",
         values="target_coverage",
         aggfunc="mean",
@@ -184,17 +193,17 @@ def plot_tests_vs_coverage(tasks_df: pd.DataFrame, out_path: Path) -> None:
     if "num_tests" not in df.columns or "target_coverage" not in df.columns:
         return
 
-    df["model_short"] = df["model"].map(short_model)
+    df["model_label"] = model_series_label(df)
     crashed_col = df["tests_crashed"] if "tests_crashed" in df.columns else pd.Series(0, index=df.index)
     df["has_crash"] = pd.to_numeric(crashed_col, errors="coerce").fillna(0) > 0
 
-    models = sorted(df["model_short"].unique())
+    models = sorted(df["model_label"].unique())
     cmap = plt.get_cmap("tab10")
 
     fig, ax = plt.subplots(figsize=(10, 5.5))
     for i, model in enumerate(models):
         color = cmap(i % 10)
-        sub = df[df["model_short"] == model]
+        sub = df[df["model_label"] == model]
         ok_sub = sub[~sub["has_crash"]]
         crash_sub = sub[sub["has_crash"]]
 
@@ -221,7 +230,6 @@ def plot_tests_vs_coverage(tasks_df: pd.DataFrame, out_path: Path) -> None:
                 label="_nolegend_",
             )
 
-    # Legenda dedicata ai crash senza duplicare i modelli
     crash_count = int(df["has_crash"].sum())
     handles, labels = ax.get_legend_handles_labels()
     if crash_count > 0:
@@ -252,9 +260,21 @@ def plot_tests_vs_coverage(tasks_df: pd.DataFrame, out_path: Path) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Genera grafici da summary.csv e tasks.jsonl.")
-    ap.add_argument("--summary", type=Path, default=Path("eval_clean/summary.csv"))
-    ap.add_argument("--tasks", type=Path, default=Path("eval_clean/tasks.jsonl"))
-    ap.add_argument("--out-dir", type=Path, default=Path("eval_clean/plots"))
+    ap.add_argument(
+        "--summary",
+        type=Path,
+        default=Path("outputs/2_evaluation/summary.csv"),
+    )
+    ap.add_argument(
+        "--tasks",
+        type=Path,
+        default=Path("outputs/2_evaluation/tasks.jsonl"),
+    )
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("outputs/3_graphs"),
+    )
     ap.add_argument("--normalize-errors", action="store_true", help="Barre errori in % anziché conteggi.")
     args = ap.parse_args()
 

@@ -23,6 +23,16 @@ def load_jsonl(path: Path) -> list[dict]:
     ]
 
 
+def infer_criterion(row: dict, pred_path: Path) -> str:
+    raw = row.get("criterion")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    m = re.match(r"^(line|branch|path)_coverage_generated_tests$", pred_path.stem)
+    if m:
+        return m.group(1)
+    return "line"
+
+
 def parse_gcov_text(gcov_path: Path) -> dict[int, int]:
     """Legge {linea: hit_count} da un file .gcov testuale."""
     counts: dict[int, int] = {}
@@ -112,7 +122,9 @@ def collect_counts(
     return counts, last_err
 
 
-def evaluate_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
+def evaluate_row(
+    row: dict, criterion: str, timeout: float, gcc_flags: list[str]
+) -> dict:
     model = row.get("model", "unknown")
     src_raw = row.get("source_file")
     target_lines = sorted({int(x) for x in row.get("target_lines", [])})
@@ -122,6 +134,7 @@ def evaluate_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
     out = {
         "model": model,
         "backend": row.get("backend"),
+        "criterion": criterion,
         "task_id": row.get("task_id"),
         "original_id": row.get("original_id"),
         "task_title": row.get("task_title"),
@@ -220,12 +233,12 @@ def evaluate_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
 
 
 def summarize(task_rows: list[dict]) -> list[dict]:
-    by_model: dict[str, list[dict]] = defaultdict(list)
+    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in task_rows:
-        by_model[r["model"]].append(r)
+        grouped[(r["model"], r.get("criterion", "line"))].append(r)
 
     summary = []
-    for model, rows in sorted(by_model.items()):
+    for (model, criterion), rows in sorted(grouped.items()):
         n = len(rows)
         t_cov = sum(r["target_covered"] for r in rows)
         t_tot = sum(r["target_total"] for r in rows)
@@ -234,6 +247,7 @@ def summarize(task_rows: list[dict]) -> list[dict]:
 
         summary.append({
             "model": model,
+            "criterion": criterion,
             "num_tasks": n,
             "compile_ok_rate": round(sum(1 for r in rows if r["compile_ok"]) / n, 6) if n else 0.0,
             "valid_eval_rate": round(sum(1 for r in rows if r["error"] is None) / n, 6) if n else 0.0,
@@ -247,18 +261,35 @@ def summarize(task_rows: list[dict]) -> list[dict]:
     return summary
 
 
+def discover_prediction_files(predictions_dir: Path) -> list[Path]:
+    files = sorted(predictions_dir.rglob("*_coverage_generated_tests.jsonl"))
+    if files:
+        return files
+    return sorted(predictions_dir.rglob("argv_tests_*.jsonl"))
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Valuta line coverage con gcc/gcov sui test argv generati.")
-    ap.add_argument("--predictions-dir", type=Path, default=Path("predictions"))
+    ap = argparse.ArgumentParser(description="Valuta coverage con gcc/gcov sui test argv generati.")
+    ap.add_argument(
+        "--predictions-dir",
+        type=Path,
+        default=Path("outputs/1_generation"),
+        help="Cartella Stage 1 con sottocartelle <model_tag>/<criterion>_coverage_generated_tests.jsonl",
+    )
     ap.add_argument("--predictions", type=Path, nargs="+", default=None)
-    ap.add_argument("--out-dir", type=Path, default=Path("eval_clean"))
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("outputs/2_evaluation"),
+        help="Cartella Stage 2 per tasks.jsonl, summary.jsonl e summary.csv",
+    )
     ap.add_argument("--timeout", type=float, default=2.0)
     ap.add_argument("--gcc-flag", action="append", default=[])
     args = ap.parse_args()
 
-    files = args.predictions or sorted(args.predictions_dir.glob("argv_tests_*.jsonl"))
+    files = args.predictions or discover_prediction_files(args.predictions_dir)
     if not files:
-        raise FileNotFoundError("Nessun file JSONL di predizioni trovato.")
+        raise FileNotFoundError(f"Nessun file JSONL di predizioni trovato in {args.predictions_dir}.")
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     tasks_path = args.out_dir / "tasks.jsonl"
@@ -269,8 +300,10 @@ def main() -> None:
     with tasks_path.open("w", encoding="utf-8") as tf:
         for pf in files:
             rows = load_jsonl(pf)
-            for row in tqdm(rows, desc=sanitize_name(pf.stem)):
-                res = evaluate_row(row, timeout=args.timeout, gcc_flags=args.gcc_flag)
+            desc = f"{sanitize_name(pf.parent.name)}/{sanitize_name(pf.stem)}"
+            for row in tqdm(rows, desc=desc):
+                criterion = infer_criterion(row, pf)
+                res = evaluate_row(row, criterion=criterion, timeout=args.timeout, gcc_flags=args.gcc_flag)
                 all_rows.append(res)
                 tf.write(json.dumps(res, ensure_ascii=False) + "\n")
                 tf.flush()
