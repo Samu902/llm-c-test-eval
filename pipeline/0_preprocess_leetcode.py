@@ -10,7 +10,8 @@ import tree_sitter_c as tsc
 
 """
 Preprocessa i progetti C presenti in `inputs/leetcode/<progetto>` e genera
-i sorgenti normalizzati e il relativo file JSONL di metadati.
+i sorgenti normalizzati in `outputs/0_preprocessing/leetcode_src` e il
+relativo file JSONL di metadati in `outputs/0_preprocessing/leetcode_metadata.jsonl`.
 
 Operazioni eseguite:
 - Rimuove `sources_dir` e `out` prima di rigenerarli.
@@ -373,13 +374,17 @@ def discover_leetcode_programs(bench_dir: Path) -> list[tuple[str, Path]]:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--bench-dir", type=Path, default=Path("inputs/leetcode"))
-    ap.add_argument("--out", type=Path, default=Path("inputs/leetcode_metadata.jsonl"))
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"),
+    )
     ap.add_argument(
         "--sources-dir",
         "--merged-dir",
         dest="sources_dir",
         type=Path,
-        default=Path("inputs/leetcode_src"),
+        default=Path("outputs/0_preprocessing/leetcode_src"),
         help="Cartella in cui salvare il file .c finale di ogni progetto",
     )
     ap.add_argument("--style-file", type=Path, default=None)
