@@ -2,15 +2,23 @@ import argparse
 import json
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Callable, Literal, Protocol
 
 from dotenv import load_dotenv
 from tqdm import tqdm
 
 # Legge le variabili da un file .env e le imposta in os.environ
 load_dotenv()
+
+Criterion = Literal["line", "branch", "path"]
+CRITERIA_FILES: dict[Criterion, str] = {
+    "line": "line_coverage.txt",
+    "branch": "branch_coverage.txt",
+    "path": "path_coverage.txt",
+}
 
 
 @dataclass(frozen=True)
@@ -22,7 +30,6 @@ class ModelConfig:
 
 
 MODELS: dict[str, ModelConfig] = {
-    # Modelli locali Huggingface
     "codellama/CodeLlama-7b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
     "codellama/CodeLlama-13b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
     "codellama/CodeLlama-34b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
@@ -37,10 +44,10 @@ MODELS: dict[str, ModelConfig] = {
     "mistralai/Mistral-7B-Instruct-v0.2": ModelConfig(backend="hf", system_prompt=True),
     "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False),
     "Qwen/CodeQwen1.5-7B-Chat": ModelConfig(backend="hf", system_prompt=True),
-    # Modelli via API nativa Gemini:
+    # Modello Gemini attivo nel setup corrente:
     "gemini-3.5-flash-lite": ModelConfig(backend="gemini", system_prompt=True),
-    # Modelli via API OpenAI-compatible:
-    "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
+    # Esempio API OpenAI-compatible (richiede credito/endpoint attivo):
+    # "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
 }
 
 
@@ -58,6 +65,59 @@ def load_prompt(path: Path) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"File di prompt non trovato: {path}")
     return path.read_text(encoding="utf-8").strip()
+
+
+def is_transient_api_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    # Non riprovare su billing/quota esaurita, auth o modello inesistente
+    non_retryable = (
+        "no credits remaining",
+        "insufficient_quota",
+        "billing",
+        "401",
+        "403",
+        "404",
+        "not_found",
+        "invalid api key",
+        "permission_denied",
+    )
+    if any(token in msg for token in non_retryable):
+        return False
+
+    retryable = (
+        "429",
+        "rate limit",
+        "resource_exhausted",
+        "500",
+        "502",
+        "503",
+        "504",
+        "unavailable",
+        "deadline",
+        "timeout",
+        "timed out",
+        "connection reset",
+        "connection aborted",
+        "temporarily unavailable",
+    )
+    return any(token in msg for token in retryable)
+
+
+def call_with_retry(
+    fn: Callable[[], str],
+    max_retries: int = 3,
+    base_delay: float = 2.0,
+) -> str:
+    attempt = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt >= max_retries or not is_transient_api_error(exc):
+                raise
+            sleep_s = base_delay * (2**attempt)
+            time.sleep(sleep_s)
+            attempt += 1
 
 
 class LLMClient(Protocol):
@@ -149,6 +209,8 @@ class OpenAICompatClient:
         max_tokens: int = 1024,
         no_system_role: bool = False,
         use_json_mode: bool = True,
+        max_retries: int = 3,
+        retry_base_delay: float = 2.0,
     ):
         from openai import OpenAI
 
@@ -157,6 +219,8 @@ class OpenAICompatClient:
         self.max_tokens = max_tokens
         self.no_system_role = no_system_role
         self.use_json_mode = use_json_mode
+        self.max_retries = max_retries
+        self.retry_base_delay = retry_base_delay
         self.client = OpenAI(
             base_url=base_url,
             api_key=api_key or os.getenv("OPENAI_API_KEY") or "local-no-key",
@@ -180,8 +244,15 @@ class OpenAICompatClient:
         if self.use_json_mode:
             kwargs["response_format"] = {"type": "json_object"}
 
-        resp = self.client.chat.completions.create(**kwargs)
-        return resp.choices[0].message.content or ""
+        def _invoke() -> str:
+            resp = self.client.chat.completions.create(**kwargs)
+            return resp.choices[0].message.content or ""
+
+        return call_with_retry(
+            _invoke,
+            max_retries=self.max_retries,
+            base_delay=self.retry_base_delay,
+        )
 
 
 class GeminiClient:
@@ -193,6 +264,8 @@ class GeminiClient:
         max_tokens: int = 1024,
         no_system_role: bool = False,
         use_json_mode: bool = True,
+        max_retries: int = 3,
+        retry_base_delay: float = 2.0,
     ):
         from google import genai
         from google.genai import types
@@ -202,6 +275,8 @@ class GeminiClient:
         self.max_tokens = max_tokens
         self.no_system_role = no_system_role
         self.use_json_mode = use_json_mode
+        self.max_retries = max_retries
+        self.retry_base_delay = retry_base_delay
         self._types = types
 
         resolved_key = api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
@@ -219,12 +294,19 @@ class GeminiClient:
         if self.use_json_mode:
             cfg_kwargs["response_mime_type"] = "application/json"
 
-        resp = self.client.models.generate_content(
-            model=self.model,
-            contents=prompt,
-            config=types.GenerateContentConfig(**cfg_kwargs),
+        def _invoke() -> str:
+            resp = self.client.models.generate_content(
+                model=self.model,
+                contents=prompt,
+                config=types.GenerateContentConfig(**cfg_kwargs),
+            )
+            return resp.text or ""
+
+        return call_with_retry(
+            _invoke,
+            max_retries=self.max_retries,
+            base_delay=self.retry_base_delay,
         )
-        return resp.text or ""
 
 
 def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str | None]:
@@ -275,6 +357,8 @@ def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> L
             max_tokens=args.max_tokens,
             no_system_role=no_system_role,
             use_json_mode=not args.no_json_mode,
+            max_retries=args.max_retries,
+            retry_base_delay=args.retry_base_delay,
         )
 
     base_url = cfg.base_url or args.base_url
@@ -286,10 +370,12 @@ def build_client(model_id: str, cfg: ModelConfig, args: argparse.Namespace) -> L
         max_tokens=args.max_tokens,
         no_system_role=no_system_role,
         use_json_mode=not args.no_json_mode,
+        max_retries=args.max_retries,
+        retry_base_delay=args.retry_base_delay,
     )
 
 
-def load_done_task_ids(out_path: Path) -> set[str]:
+def load_done_task_ids(out_path: Path, expected_criterion: str) -> set[str]:
     done: set[str] = set()
     if not out_path.is_file():
         return done
@@ -298,7 +384,12 @@ def load_done_task_ids(out_path: Path) -> set[str]:
             continue
         try:
             rec = json.loads(line)
-            if rec.get("error") is None and rec.get("task_id") is not None:
+            rec_criterion = rec.get("criterion")
+            if (
+                rec.get("error") is None
+                and rec.get("task_id") is not None
+                and (rec_criterion is None or rec_criterion == expected_criterion)
+            ):
                 done.add(str(rec["task_id"]))
         except Exception:
             continue
@@ -306,10 +397,24 @@ def load_done_task_ids(out_path: Path) -> set[str]:
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="Genera liste argv di test (1 prompt/task) per programmi C.")
+    ap = argparse.ArgumentParser(
+        description="Genera liste argv di test (1 prompt/task) per programmi C su criteri line, branch e path."
+    )
     ap.add_argument("--metadata", type=Path, default=Path("inputs/leetcode_metadata.jsonl"))
-    ap.add_argument("--prompts-dir", type=Path, default=Path("prompts"), help="Cartella con system.txt e line_coverage.txt")
+    ap.add_argument(
+        "--prompts-dir",
+        type=Path,
+        default=Path("prompts"),
+        help="Cartella con system.txt, line_coverage.txt, branch_coverage.txt e path_coverage.txt",
+    )
     ap.add_argument("--out-dir", type=Path, default=Path("predictions"))
+    ap.add_argument(
+        "--criteria",
+        nargs="+",
+        choices=["line", "branch", "path"],
+        default=["line"],
+        help="Uno o più criteri di copertura da generare (default: line)",
+    )
     ap.add_argument(
         "--model",
         nargs="+",
@@ -320,9 +425,11 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--max-tokens", type=int, default=1024)
+    ap.add_argument("--max-retries", type=int, default=3, help="Retry su errori API transienti (429/5xx/timeout)")
+    ap.add_argument("--retry-base-delay", type=float, default=2.0, help="Base in secondi per backoff esponenziale")
     ap.add_argument("--load-in-4bit", action="store_true")
     ap.add_argument("--no-system-role", action="store_true", help="Forza fusione system prompt nel turno user")
-    ap.add_argument("--no-json-mode", action="store_true", help="Disabilita response_format=json_object / application/json")
+    ap.add_argument("--no-json-mode", action="store_true", help="Disabilita JSON mode nativo su API/Gemini")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--resume", action="store_true", help="Riprende dal file JSONL esistente saltando i task senza errore")
     return ap.parse_args()
@@ -331,7 +438,11 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     system_prompt = load_prompt(args.prompts_dir / "system.txt")
-    user_template = load_prompt(args.prompts_dir / "line_coverage.txt")
+
+    templates: dict[str, str] = {}
+    for criterion in args.criteria:
+        tpl_path = args.prompts_dir / CRITERIA_FILES[criterion]
+        templates[criterion] = load_prompt(tpl_path)
 
     selected_models = args.model if args.model is not None else list(MODELS.keys())
     unknown = [m for m in selected_models if m not in MODELS]
@@ -351,61 +462,64 @@ def main() -> None:
     for model_id in selected_models:
         cfg = MODELS[model_id]
         model_tag = sanitize_model_name(model_id)
-        out_path = args.out_dir / f"argv_tests_{model_tag}.jsonl"
-        done_ids = load_done_task_ids(out_path) if args.resume else set()
-        mode = "a" if args.resume else "w"
-
         client = build_client(model_id, cfg, args)
 
-        with out_path.open(mode, encoding="utf-8") as out_f:
-            for rec in tqdm(records, desc=model_tag):
-                task_id = rec.get("task_id")
-                if args.resume and task_id is not None and str(task_id) in done_ids:
-                    continue
+        for criterion in args.criteria:
+            user_template = templates[criterion]
+            out_path = args.out_dir / f"argv_tests_{criterion}_{model_tag}.jsonl"
+            done_ids = load_done_task_ids(out_path, criterion) if args.resume else set()
+            mode = "a" if args.resume else "w"
 
-                src_path = Path(rec["source_file"])
-                src_code = src_path.read_text(encoding="utf-8", errors="replace")
+            with out_path.open(mode, encoding="utf-8") as out_f:
+                for rec in tqdm(records, desc=f"{model_tag}:{criterion}"):
+                    task_id = rec.get("task_id")
+                    if args.resume and task_id is not None and str(task_id) in done_ids:
+                        continue
 
-                blocks_summary = [
-                    {"type": b.get("type"), "start": b.get("start"), "end": b.get("end")}
-                    for b in rec.get("blocks", [])[:25]
-                ]
-                user_prompt = user_template.format(
-                    task_id=task_id,
-                    original_id=rec.get("original_id"),
-                    task_title=rec.get("task_title"),
-                    difficulty=rec.get("difficulty"),
-                    target_lines=rec.get("target_lines", []),
-                    blocks_summary=json.dumps(blocks_summary, ensure_ascii=False),
-                    source_with_lineno=add_lineno(src_code),
-                )
+                    src_path = Path(rec["source_file"])
+                    src_code = src_path.read_text(encoding="utf-8", errors="replace")
 
-                raw_output = ""
-                error = None
-                tests: list[list[str]] = []
-                try:
-                    raw_output = client.generate_json(system_prompt, user_prompt)
-                    tests, error = parse_argv_tests(raw_output)
-                except Exception as exc:
-                    error = f"client_error: {exc}"
+                    blocks_summary = [
+                        {"type": b.get("type"), "start": b.get("start"), "end": b.get("end")}
+                        for b in rec.get("blocks", [])[:25]
+                    ]
+                    user_prompt = user_template.format(
+                        task_id=task_id,
+                        original_id=rec.get("original_id"),
+                        task_title=rec.get("task_title"),
+                        difficulty=rec.get("difficulty"),
+                        target_lines=rec.get("target_lines", []),
+                        blocks_summary=json.dumps(blocks_summary, ensure_ascii=False),
+                        source_with_lineno=add_lineno(src_code),
+                    )
 
-                row = {
-                    "task_id": task_id,
-                    "original_id": rec.get("original_id"),
-                    "task_title": rec.get("task_title"),
-                    "source_file": rec.get("source_file"),
-                    "target_lines": rec.get("target_lines", []),
-                    "model": model_id,
-                    "backend": cfg.backend,
-                    "num_tests": len(tests),
-                    "tests": tests,
-                    "error": error,
-                    "raw_output": raw_output if error else None,
-                }
-                out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
-                out_f.flush()
+                    raw_output = ""
+                    error = None
+                    tests: list[list[str]] = []
+                    try:
+                        raw_output = client.generate_json(system_prompt, user_prompt)
+                        tests, error = parse_argv_tests(raw_output)
+                    except Exception as exc:
+                        error = f"client_error: {exc}"
 
-        print(f"Salvato in {out_path}")
+                    row = {
+                        "task_id": task_id,
+                        "original_id": rec.get("original_id"),
+                        "task_title": rec.get("task_title"),
+                        "source_file": rec.get("source_file"),
+                        "target_lines": rec.get("target_lines", []),
+                        "criterion": criterion,
+                        "model": model_id,
+                        "backend": cfg.backend,
+                        "num_tests": len(tests),
+                        "tests": tests,
+                        "error": error,
+                        "raw_output": raw_output if error else None,
+                    }
+                    out_f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    out_f.flush()
+
+            print(f"Salvato in {out_path}")
 
 
 if __name__ == "__main__":
