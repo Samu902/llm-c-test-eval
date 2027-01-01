@@ -486,3 +486,21 @@ def write_summary_files(out_dir: Path, summary_rows: list[dict]) -> None:
 def load_generation_rows(path: Path) -> list[dict]:
     """Carica le righe JSONL di generazione dello Stage 1."""
     return read_jsonl(path)
+
+
+def load_existing_tasks_index(tasks_path: Path) -> tuple[dict[str, list[dict]], dict[tuple[str, str], dict]]:
+    """Precarica tasks.jsonl restituendo sia il raggruppamento per modello sia l'indice (model, task_id)."""
+    by_model: dict[str, list[dict]] = defaultdict(list)
+    by_pair: dict[tuple[str, str], dict] = {}
+    if not tasks_path.is_file():
+        return {}, {}
+
+    for row in read_jsonl(tasks_path):
+        model = str(row.get("model") or "unknown").strip()
+        task_id = str(row.get("task_id") or "").strip()
+        if not model:
+            continue
+        by_model[model].append(row)
+        if task_id:
+            by_pair[(model, task_id)] = row
+    return dict(by_model), by_pair
