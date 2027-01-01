@@ -2,11 +2,12 @@
 Stage 0 — Preprocessing dei progetti C (argc/argv).
 
 Cosa fa questo script:
-1. Pulisce le cartelle di output dello Stage 0 per partire da uno stato coerente.
+0. Legge e valida i parametri CLI.
+1. Pulisce le cartelle e i file di output dello Stage 0 per partire da uno stato coerente.
 2. Seleziona i progetti contenenti un singolo file .c e nessun header .h.
 3. Normalizza i sorgenti con clang-format e verifica compilazione/linking con gcc.
 4. Filtra i programmi che espongono e usano effettivamente argc/argv in main.
-5. Estrae blocchi, difficoltà e target_lines tramite tree-sitter e salva metadati e sorgenti.
+5. Estrae blocchi, difficoltà e target_lines tramite tree-sitter e salva metadati, sorgenti e scarti.
 """
 
 import argparse
@@ -30,33 +31,34 @@ from utils.pipeline_io import sanitize_name, write_jsonl
 def main() -> None:
     # 0. Lettura argomenti CLI inline
     ap = argparse.ArgumentParser(description="Stage 0: preprocessing progetti C con argc/argv.")
-    ap.add_argument("--bench-dir", type=Path, default=Path("inputs/leetcode"))
-    ap.add_argument("--out", type=Path, default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"))
-    ap.add_argument("--sources-dir", type=Path, default=Path("outputs/0_preprocessing/leetcode_src"))
-    ap.add_argument("--style-file", type=Path, default=None)
-    ap.add_argument("--dump-skipped", type=Path, default=None)
+    ap.add_argument("--in-dir", type=Path, default=Path("inputs/leetcode"), help="Cartella radice contenente i progetti C di input.")
+    ap.add_argument("--out-dir", type=Path, default=Path("outputs/0_preprocessing/leetcode_src"), help="Cartella in cui salvare i sorgenti C normalizzati.")
+    ap.add_argument("--out-file", type=Path, default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"), help="File JSONL di output con i metadati dei task mantenuti.")
+    ap.add_argument("--skipped-file", type=Path, default=Path("outputs/0_preprocessing/leetcode-metadata-skipped.jsonl"), help="File JSONL di output con i metadati dei task scartati.")
     args = ap.parse_args()
 
     # 1. Reset preventivo degli output per evitare residui di esecuzioni precedenti
-    if args.sources_dir.exists():
-        shutil.rmtree(args.sources_dir)
-    if args.out.exists():
-        args.out.unlink()
-    args.sources_dir.mkdir(parents=True, exist_ok=True)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.out_dir.exists():
+        shutil.rmtree(args.out_dir)
+    if args.out_file.exists():
+        args.out_file.unlink()
+    if args.skipped_file.exists():
+        args.skipped_file.unlink()
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    args.out_file.parent.mkdir(parents=True, exist_ok=True)
+    args.skipped_file.parent.mkdir(parents=True, exist_ok=True)
 
     # 2. Scoperta ordinata delle cartelle di progetto
-    programs = [(entry.name, entry) for entry in sorted(args.bench_dir.iterdir()) if entry.is_dir() and not entry.name.startswith(".")]
+    programs = [(entry.name, entry) for entry in sorted(args.in_dir.iterdir()) if entry.is_dir() and not entry.name.startswith(".")]
 
     skipped = Counter()
     skipped_records: list[dict] = []
     kept_records: list[dict] = []
 
     def skip(folder: str, reason: str) -> None:
-        """Registra uno scarto nel contatore e, se richiesto, nella lista di dump."""
+        """Registra uno scarto nel contatore e nella lista per il dump finale."""
         skipped[reason] += 1
-        if args.dump_skipped is not None:
-            skipped_records.append({"folder": folder, "reason": reason})
+        skipped_records.append({"folder": folder, "reason": reason})
 
     # 3. Filtraggio, normalizzazione, verifica gcc ed analisi AST
     for folder_name, prog_dir in programs:
@@ -66,7 +68,7 @@ def main() -> None:
             continue
 
         raw_src = src_file.read_text(encoding="utf-8", errors="replace")
-        formatted_src = format_c_source(raw_src, style_file=args.style_file)
+        formatted_src = format_c_source(raw_src)
 
         sanity = verify_c_source(formatted_src)
         if not sanity["compile_ok"]:
@@ -86,7 +88,7 @@ def main() -> None:
         # 4. Salvataggio del file .c normalizzato e calcolo delle metriche AST
         kept_id = len(kept_records) + 1
         original_id, raw_id, title = parse_leetcode_folder(folder_name)
-        out_c = args.sources_dir / f"{kept_id:03d}_{sanitize_name(raw_id or 'na')}_{sanitize_name(title)}.c"
+        out_c = args.out_dir / f"{kept_id:03d}_{sanitize_name(raw_id or 'na')}_{sanitize_name(title)}.c"
         out_c.write_text(formatted_src, encoding="utf-8")
 
         blocks, mccabe, max_depth, target_lines, main_lines = collect_blocks_and_metrics(formatted_src)
@@ -102,16 +104,15 @@ def main() -> None:
             "sanity": sanity,
         })
 
-    # 5. Scrittura del JSONL dei metadati e dell'eventuale dump degli scarti
-    write_jsonl(args.out, kept_records, append=False)
-    if args.dump_skipped is not None:
-        write_jsonl(args.dump_skipped, skipped_records, append=False)
+    # 5. Scrittura del JSONL dei metadati e del dump degli scarti
+    write_jsonl(args.out_file, kept_records, append=False)
+    write_jsonl(args.skipped_file, skipped_records, append=False)
 
     print(
-        f"Generati {len(kept_records)} record in {args.out} e {len(kept_records)} file .c in {args.sources_dir} "
+        f"Generati {len(kept_records)} record in {args.out_file} e {len(kept_records)} file .c in {args.out_dir} "
         f"(scartati {skipped['files']} file, {skipped['invalid']} non validi, "
         f"{skipped['exec']} non eseguibili, {skipped['no_argv_main']} senza argv, "
-        f"{skipped['unused_argv']} argv ignorato)"
+        f"{skipped['unused_argv']} argv ignorato; dump in {args.skipped_file})"
     )
 
 
