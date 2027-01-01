@@ -42,24 +42,18 @@ def load_done_task_ids(out_path: Path, expected_criterion: str) -> set[str]:
 
 
 def main() -> None:
-    # 0. Lettura argomenti CLI
+    # 0. Lettura argomenti CLI inline
     ap = argparse.ArgumentParser(description="Stage 1: genera liste argv di test per programmi C.")
-    ap.add_argument("--metadata", type=Path, default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"))
-    ap.add_argument("--prompts-dir", type=Path, default=Path("prompts"))
-    ap.add_argument("--out-dir", type=Path, default=Path("outputs/1_generation"))
-    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line"])
-    ap.add_argument("--model", nargs="+", default=None)
-    ap.add_argument("--base-url", default="http://localhost:11434/v1")
-    ap.add_argument("--api-key", default=None)
-    ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument("--max-tokens", type=int, default=1024)
-    ap.add_argument("--max-retries", type=int, default=3)
-    ap.add_argument("--retry-base-delay", type=float, default=2.0)
-    ap.add_argument("--load-in-4bit", action="store_true")
-    ap.add_argument("--no-system-role", action="store_true")
-    ap.add_argument("--no-json-mode", action="store_true")
-    ap.add_argument("--limit", type=int, default=None)
-    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--in-file", type=Path, default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"), help="File JSONL di metadati prodotto dallo Stage 0.")
+    ap.add_argument("--prompts-dir", type=Path, default=Path("prompts"), help="Cartella contenente system.txt e i template dei criteri.")
+    ap.add_argument("--out-dir", type=Path, default=Path("outputs/1_generation"), help="Cartella radice in cui salvare i JSONL generati per modello.")
+    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line"], help="Criteri di copertura per cui generare i test.")
+    ap.add_argument("--model", nargs="+", default=None, help="Uno o più modelli da eseguire (default: tutti quelli in MODELS).")
+    ap.add_argument("--temperature", type=float, default=0.0, help="Temperatura di campionamento per la generazione.")
+    ap.add_argument("--max-tokens", type=int, default=1024, help="Numero massimo di token generati per task.")
+    ap.add_argument("--load-in-4bit", action="store_true", help="Abilita la quantizzazione NF4 a 4 bit sui modelli HuggingFace.")
+    ap.add_argument("--limit", type=int, default=None, help="Limita il numero di task elaborati per run di prova.")
+    ap.add_argument("--resume", action="store_true", help="Riprende dal file esistente saltando i task già completati.")
     args = ap.parse_args()
 
     # 1. Caricamento prompt e metadati in ingresso
@@ -70,7 +64,7 @@ def main() -> None:
     if unknown:
         raise ValueError(f"Modelli non presenti in MODELS: {', '.join(unknown)}")
 
-    records = read_jsonl(args.metadata)
+    records = read_jsonl(args.in_file)
     if args.limit is not None:
         records = records[: args.limit]
     args.out_dir.mkdir(parents=True, exist_ok=True)

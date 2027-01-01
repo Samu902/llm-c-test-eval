@@ -198,7 +198,7 @@ def instrument_c_for_traces(src: str, target_lines: set[int]) -> str:
     return "\n".join(out) + "\n"
 
 
-def evaluate_gcov_row(row: dict, criterion: str, timeout: float, gcc_flags: list[str]) -> dict:
+def evaluate_gcov_row(row: dict, criterion: str, timeout: float) -> dict:
     """Compila con --coverage, esegue i casi argv e raccoglie metriche line/branch."""
     target_lines = sorted({int(x) for x in row.get("target_lines", [])})
     tests = row.get("tests") or []
@@ -247,7 +247,7 @@ def evaluate_gcov_row(row: dict, criterion: str, timeout: float, gcc_flags: list
         exe_file = tmp_dir / "prog"
 
         comp = subprocess.run(
-            ["gcc", *gcc_flags, "--coverage", "-O0", "-g", str(local_src), "-lm", "-o", str(exe_file)],
+            ["gcc", "--coverage", "-O0", "-g", str(local_src), "-lm", "-o", str(exe_file)],
             cwd=tmp_dir,
             capture_output=True,
             text=True,
@@ -313,7 +313,7 @@ def evaluate_gcov_row(row: dict, criterion: str, timeout: float, gcc_flags: list
     return out
 
 
-def evaluate_path_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
+def evaluate_path_row(row: dict, timeout: float) -> dict:
     """Strumenta il sorgente C, esegue i casi argv e calcola diversità, ridondanza e LCS."""
     target_lines = {int(x) for x in row.get("target_lines", [])}
     tests = row.get("tests") or []
@@ -353,7 +353,7 @@ def evaluate_path_row(row: dict, timeout: float, gcc_flags: list[str]) -> dict:
         inst_file.write_text(inst_src, encoding="utf-8")
 
         comp = subprocess.run(
-            ["gcc", *gcc_flags, "-O0", "-w", str(inst_file), "-lm", "-o", str(exe_file)],
+            ["gcc", "-O0", "-w", str(inst_file), "-lm", "-o", str(exe_file)],
             cwd=tmp_dir,
             capture_output=True,
             text=True,

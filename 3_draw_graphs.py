@@ -28,10 +28,10 @@ from utils.plotting import (
 def main() -> None:
     # 0. Lettura argomenti CLI inline
     ap = argparse.ArgumentParser(description="Stage 3: genera grafici da outputs/2_evaluation/{line,branch,path}_coverage/.")
-    ap.add_argument("--eval-dir", type=Path, default=Path("outputs/2_evaluation"))
-    ap.add_argument("--out-dir", type=Path, default=Path("outputs/3_graphs"))
-    ap.add_argument("--criteria", nargs="+", choices=list(CRITERIA), default=list(CRITERIA))
-    ap.add_argument("--normalize-errors", action="store_true")
+    ap.add_argument("--in-dir", type=Path, default=Path("outputs/2_evaluation"), help="Cartella radice contenente le sottocartelle *_coverage dello Stage 2.")
+    ap.add_argument("--out-dir", type=Path, default=Path("outputs/3_graphs"), help="Cartella in cui salvare i grafici generati.")
+    ap.add_argument("--criteria", nargs="+", choices=list(CRITERIA), default=list(CRITERIA), help="Criteri di copertura da includere nei grafici.")
+    ap.add_argument("--normalize-errors", action="store_true", help="Normalizza le barre degli esiti in percentuale per modello.")
     args = ap.parse_args()
 
     # 1. Preparazione cartelle di output e caricamento metriche per criterio
@@ -39,7 +39,7 @@ def main() -> None:
     summaries: dict[str, pd.DataFrame] = {}
 
     for criterion in args.criteria:
-        crit_eval_dir = args.eval_dir / f"{criterion}_coverage"
+        crit_eval_dir = args.in_dir / f"{criterion}_coverage"
         summary_path = crit_eval_dir / "summary.csv"
         tasks_path = crit_eval_dir / "tasks.jsonl"
 

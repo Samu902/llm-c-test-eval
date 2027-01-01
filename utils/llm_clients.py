@@ -332,17 +332,28 @@ def parse_argv_tests(raw_text: str) -> tuple[list[list[str]], str, str | None]:
 
 def build_client(model_id: str, cfg: ModelConfig, args) -> LLMClient:
     """Istanzia il client appropriato in base alla configurazione del modello e ai flag CLI."""
-    no_system_role = (not cfg.system_prompt) or args.no_system_role
+    no_system_role = not cfg.system_prompt
     max_tokens = cfg.max_tokens if cfg.max_tokens is not None else args.max_tokens
     if cfg.backend == "hf":
         load_in_4bit = args.load_in_4bit if cfg.load_in_4bit is None else cfg.load_in_4bit
-        return HuggingFaceClient(model_id, args.temperature, max_tokens, load_in_4bit, no_system_role)
+        return HuggingFaceClient(
+            model_id, 
+            args.temperature, 
+            max_tokens, 
+            load_in_4bit, 
+            no_system_role
+        )
     if cfg.backend == "gemini":
         return GeminiClient(
-            model_id, args.api_key, args.temperature, max_tokens,
-            no_system_role, not args.no_json_mode, args.max_retries, args.retry_base_delay,
+            model_id,
+            temperature=args.temperature,
+            max_tokens=max_tokens,
+            no_system_role=no_system_role,
         )
     return OpenAICompatClient(
-        model_id, cfg.base_url or args.base_url, args.api_key, args.temperature, max_tokens,
-        no_system_role, not args.no_json_mode, args.max_retries, args.retry_base_delay,
+        model_id,
+        cfg.base_url or "http://localhost:11434/v1",
+        temperature=args.temperature,
+        max_tokens=max_tokens,
+        no_system_role=no_system_role,
     )

@@ -31,22 +31,21 @@ from utils.pipeline_io import sanitize_name
 def main() -> None:
     # 0. Lettura argomenti CLI inline
     ap = argparse.ArgumentParser(description="Stage 2: valuta line, branch e path in sottocartelle dedicate.")
-    ap.add_argument("--predictions-dir", type=Path, default=Path("outputs/1_generation"))
-    ap.add_argument("--out-dir", type=Path, default=Path("outputs/2_evaluation"))
-    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line", "branch", "path"])
-    ap.add_argument("--timeout", type=float, default=2.0)
-    ap.add_argument("--gcc-flag", action="append", default=[])
+    ap.add_argument("--in-dir", type=Path, default=Path("outputs/1_generation"), help="Cartella radice contenente i JSONL generati nello Stage 1.")
+    ap.add_argument("--out-dir", type=Path, default=Path("outputs/2_evaluation"), help="Cartella radice in cui salvare tasks.jsonl e summary.* per criterio.")
+    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line", "branch", "path"], help="Criteri di copertura da valutare.")
+    ap.add_argument("--timeout", type=float, default=2.0, help="Timeout (secondi) per l'esecuzione di ogni singolo caso argv.")
     args = ap.parse_args()
 
     # 1. Ciclo sui criteri di copertura richiesti
     for criterion in args.criteria:
-        files = discover_criterion_files(args.predictions_dir, criterion)
+        files = discover_criterion_files(args.in_dir, criterion)
         crit_out_dir = args.out_dir / f"{criterion}_coverage"
         crit_out_dir.mkdir(parents=True, exist_ok=True)
         tasks_path = crit_out_dir / "tasks.jsonl"
 
         if not files:
-            print(f"[{criterion}] Nessun file trovato in {args.predictions_dir}, salto.")
+            print(f"[{criterion}] Nessun file trovato in {args.in_dir}, salto.")
             continue
 
         # 2. Esecuzione e raccolta metriche per task
@@ -58,9 +57,9 @@ def main() -> None:
                 for row in pbar:
                     crit = infer_criterion(row, pred_file)
                     if criterion in {"line", "branch"}:
-                        res = evaluate_gcov_row(row, criterion=crit, timeout=args.timeout, gcc_flags=args.gcc_flag)
+                        res = evaluate_gcov_row(row, criterion=crit, timeout=args.timeout)
                     else:
-                        res = evaluate_path_row(row, timeout=args.timeout, gcc_flags=args.gcc_flag)
+                        res = evaluate_path_row(row, timeout=args.timeout)
                     rows_all.append(res)
                     tf.write(json.dumps(res, ensure_ascii=False) + "\n")
                     tf.flush()
@@ -71,7 +70,7 @@ def main() -> None:
 
         # 4. Riepilogo esiti su stdout
         err_counts = Counter((r["error"] or "ok").split(":", 1)[0].strip() for r in rows_all)
-        print(f"[{criterion}] Esiti: {dict(sorted(err_counts.items()))} -> {crit_out_dir}")
+        tqdm.write(f"[{criterion}] Esiti: {dict(sorted(err_counts.items()))} -> {crit_out_dir}")
 
 
 if __name__ == "__main__":
