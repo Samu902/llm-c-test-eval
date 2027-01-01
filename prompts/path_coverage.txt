@@ -1,8 +1,8 @@
-Obiettivo: punta alla massima path coverage possibile (esplorando combinazioni distinte di decisioni e percorsi esecutivi dall'ingresso all'uscita lungo target_lines e i blocchi indicati, evitando cicli ridondanti non necessari) con un numero ragionevole di test.
+Objective: aim for the highest possible path coverage (exploring distinct combinations of decisions and execution paths from entry to exit, covering the specified `target_lines` and blocks, while avoiding unnecessary redundant cycles) using a reasonable number of tests.
 
-Titolo: {task_title}
+Title: {task_title}
 Target lines: {target_lines}
-Blocchi (sintesi): {blocks_summary}
+Blocks (summary): {blocks_summary}
 
-Sorgente C (con numeri di riga):
+C Source Code (with line numbers):
 {source_with_lineno}
