@@ -3,9 +3,9 @@ Stage 3 — Generazione dei grafici di valutazione per la pipeline C.
 
 Cosa fa questo script:
 0. Legge e valida i parametri CLI.
-1. Carica summary.csv e tasks.jsonl per ciascun criterio richiesto.
-2. Genera i grafici per criterio (esiti con ok_strict/ok_extracted, coverage, heatmap, scatter o path).
-3. Se sono presenti almeno due criteri, salva un grafico comparativo trasversale.
+1. Carica summary.csv, tasks.jsonl e arricchisce il summary con i metadati dei modelli.
+2. Genera i grafici per criterio delegando a utils.plotting.
+3. Produce il confronto trasversale tra criteri se disponibili.
 """
 
 import argparse
@@ -15,12 +15,15 @@ import pandas as pd
 
 from utils.plotting import (
     CRITERIA,
+    enrich_summary_with_model_meta,
     load_tasks_df,
     plot_coverage_gcov,
     plot_criteria_comparison,
     plot_errors,
     plot_heatmap,
+    plot_params_vs_coverage,
     plot_path_metrics,
+    plot_release_year_scatter,
     plot_tests_vs_coverage,
 )
 
@@ -53,12 +56,15 @@ def main() -> None:
             print(f"[{criterion}] Nessun dato in {crit_eval_dir}, salto.")
             continue
 
-        summaries[criterion] = summary_df
+        enriched_summary = enrich_summary_with_model_meta(summary_df)
+        summaries[criterion] = enriched_summary
         crit_out_dir = args.out_dir / criterion
         crit_out_dir.mkdir(parents=True, exist_ok=True)
 
         # 2. Produzione grafici specifici del criterio
         plot_errors(tasks_df, criterion, crit_out_dir / "error_breakdown.png", normalize=args.normalize_errors)
+        plot_release_year_scatter(enriched_summary, criterion, crit_out_dir / "coverage_vs_year.png")
+        plot_params_vs_coverage(enriched_summary, criterion, crit_out_dir / "coverage_vs_params.png")
         if criterion == "path":
             if "avg_unique_paths" in summary_df.columns:
                 plot_path_metrics(summary_df, crit_out_dir / "path_metrics.png")

@@ -7,7 +7,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from utils.llm_clients import MODELS
+
 CRITERIA = ("line", "branch", "path")
+
+METRIC_BY_CRITERION: dict[str, str] = {
+    "line": "micro_target_coverage",
+    "branch": "micro_branch_coverage",
+    "path": "avg_unique_paths",
+}
 
 
 def load_tasks_df(path: Path) -> pd.DataFrame:
@@ -54,6 +62,16 @@ def load_tasks_df(path: Path) -> pd.DataFrame:
 def short_model(name: str) -> str:
     """Riduce un model_id al solo nome finale per etichette più leggibili."""
     return str(name).split("/")[-1]
+
+
+def enrich_summary_with_model_meta(summary_df: pd.DataFrame) -> pd.DataFrame:
+    """Aggiunge release_year, params_b, active_params_b e backend dal dizionario MODELS."""
+    df = summary_df.copy()
+    df["release_year"] = df["model"].map(lambda m: MODELS[m].release_year if m in MODELS else pd.NA)
+    df["params_b"] = df["model"].map(lambda m: MODELS[m].params_b if m in MODELS else pd.NA)
+    df["active_params_b"] = df["model"].map(lambda m: MODELS[m].active_params_b if m in MODELS else pd.NA)
+    df["backend"] = df["model"].map(lambda m: MODELS[m].backend if m in MODELS else "unknown")
+    return df
 
 
 def plot_coverage_gcov(summary_df: pd.DataFrame, criterion: str, out_path: Path) -> None:
@@ -296,6 +314,108 @@ def plot_path_metrics(summary_df: pd.DataFrame, out_path: Path) -> None:
     axes[1].set_title("Ridondanza e Similarità LCS")
     axes[1].grid(axis="x", linestyle="--", alpha=0.4)
     axes[1].legend(loc="lower right")
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+
+
+def plot_release_year_scatter(summary_df: pd.DataFrame, criterion: str, out_path: Path) -> None:
+    """Scatter metrica principale vs anno di uscita, con marker scalati su params_b."""
+    metric_col = METRIC_BY_CRITERION.get(criterion)
+    if not metric_col or metric_col not in summary_df.columns:
+        return
+
+    df = enrich_summary_with_model_meta(summary_df) if "release_year" not in summary_df.columns else summary_df.copy()
+    local_df = df[df["backend"] != "api"].copy()
+    local_df["release_year"] = pd.to_numeric(local_df["release_year"], errors="coerce")
+    local_df["params_b"] = pd.to_numeric(local_df["params_b"], errors="coerce")
+    local_df[metric_col] = pd.to_numeric(local_df[metric_col], errors="coerce")
+    local_df = local_df.dropna(subset=["release_year", metric_col])
+    if local_df.empty:
+        return
+
+    scale = 1.0 if criterion == "path" else 100.0
+    y_vals = local_df[metric_col] * scale
+    sizes = (local_df["params_b"].fillna(7.0).clip(lower=1.0) * 35.0).tolist()
+
+    fig, ax = plt.subplots(figsize=(9.5, 5.5))
+    ax.scatter(
+        local_df["release_year"],
+        y_vals,
+        s=sizes,
+        alpha=0.8,
+        edgecolors="black",
+        linewidths=0.8,
+    )
+
+    for (_, row), y_val in zip(local_df.iterrows(), y_vals):
+        label = short_model(row["model"])
+        if pd.notna(row["params_b"]) and row["params_b"] > 0:
+            label = f"{label} ({row['params_b']:.1f}B)"
+        ax.annotate(label, (row["release_year"], y_val), textcoords="offset points", xytext=(6, 4), fontsize=8)
+
+    api_df = df[df["backend"] == "api"].copy()
+    api_df[metric_col] = pd.to_numeric(api_df[metric_col], errors="coerce")
+    api_df = api_df.dropna(subset=[metric_col])
+    for _, row in api_df.iterrows():
+        val = float(row[metric_col]) * scale
+        fmt = f"{val:.2f}" if criterion == "path" else f"{val:.1f}%"
+        ax.axhline(val, linestyle="--", linewidth=1.2, label=f"API ref: {short_model(row['model'])} ({fmt})")
+
+    y_label = "Media path unici / task" if criterion == "path" else f"{metric_col} (%)"
+    ax.set_title(f"{criterion.capitalize()}: {metric_col} vs anno di uscita")
+    ax.set_xlabel("Anno di uscita")
+    ax.set_ylabel(y_label)
+    ax.grid(True, linestyle=":", alpha=0.5)
+    if not api_df.empty:
+        ax.legend(loc="best", fontsize=8)
+
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=200)
+    plt.close(fig)
+
+
+def plot_params_vs_coverage(summary_df: pd.DataFrame, criterion: str, out_path: Path) -> None:
+    """Scatter parametri (params_b) vs metrica principale, colorato per anno di uscita."""
+    metric_col = METRIC_BY_CRITERION.get(criterion)
+    if not metric_col or metric_col not in summary_df.columns:
+        return
+
+    df = enrich_summary_with_model_meta(summary_df) if "params_b" not in summary_df.columns else summary_df.copy()
+    local_df = df[df["backend"] != "api"].copy()
+    local_df["params_b"] = pd.to_numeric(local_df["params_b"], errors="coerce")
+    local_df["release_year"] = pd.to_numeric(local_df["release_year"], errors="coerce")
+    local_df[metric_col] = pd.to_numeric(local_df[metric_col], errors="coerce")
+    local_df = local_df.dropna(subset=["params_b", metric_col])
+    local_df = local_df[local_df["params_b"] > 0]
+    if local_df.empty:
+        return
+
+    scale = 1.0 if criterion == "path" else 100.0
+    y_vals = local_df[metric_col] * scale
+
+    fig, ax = plt.subplots(figsize=(9.5, 5.5))
+    sc = ax.scatter(
+        local_df["params_b"],
+        y_vals,
+        c=local_df["release_year"],
+        s=110,
+        alpha=0.85,
+        edgecolors="black",
+        linewidths=0.8,
+    )
+
+    for (_, row), y_val in zip(local_df.iterrows(), y_vals):
+        ax.annotate(short_model(row["model"]), (row["params_b"], y_val), textcoords="offset points", xytext=(6, 4), fontsize=8)
+
+    cbar = fig.colorbar(sc, ax=ax)
+    cbar.set_label("Anno di uscita")
+    y_label = "Media path unici / task" if criterion == "path" else f"{metric_col} (%)"
+    ax.set_title(f"{criterion.capitalize()}: {metric_col} vs parametri (B)")
+    ax.set_xlabel("Parametri (B)")
+    ax.set_ylabel(y_label)
+    ax.grid(True, linestyle=":", alpha=0.5)
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=200)
