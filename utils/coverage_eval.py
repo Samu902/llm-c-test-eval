@@ -376,7 +376,6 @@ def evaluate_path_row(row: dict, timeout: float) -> dict:
                     [str(exe_file), *args],
                     cwd=tmp_dir,
                     capture_output=True,
-                    text=True,
                     timeout=timeout,
                 )
             except subprocess.TimeoutExpired:
@@ -396,11 +395,12 @@ def evaluate_path_row(row: dict, timeout: float) -> dict:
                 if any(ln in target_lines for ln in compressed):
                     res["target_hit_tests"] += 1
 
+        if not traces:
+            res["error"] = f"pred_error: {pred_error}" if pred_error else "no_traces"
+            return res
+
         if pred_error:
             res["error"] = f"pred_error: {pred_error}"
-        elif not traces:
-            res["error"] = "no_traces"
-            return res
 
         unique_set = set(traces)
         res["unique_paths"] = len(unique_set)
