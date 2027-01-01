@@ -40,6 +40,7 @@ MODELS: dict[str, ModelConfig] = {
     "google/gemma-1.1-2b-it": ModelConfig(backend="hf", system_prompt=False, release_year=2024, params_b=2.0),
     # --- Fascia ~7B–8B ---
     "meta-llama/Llama-3.1-8B-Instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=8.0),
+    "mistralai/Mistral-7B-Instruct-v0.2": ModelConfig(backend="hf", system_prompt=False, release_year=2023, params_b=7.3),
     "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False, release_year=2024, params_b=7.3),
     "mistralai/Ministral-3-8B-Instruct-2512": ModelConfig(backend="hf", system_prompt=True, release_year=2025, params_b=8.0),
     "deepseek-ai/deepseek-coder-6.7b-instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=6.7),
@@ -60,7 +61,6 @@ MODELS: dict[str, ModelConfig] = {
     # "deepseek-ai/deepseek-coder-33b-instruct": troppo grande per una RTX 4090 (24 GB) in fp16/bf16.
     # "google/gemma-1.1-7b-it": troppo vecchio (sostituito da google/gemma-4-12b-it).
     # "google/codegemma-7b-it": famiglia non più aggiornata e poco competitiva rispetto a Qwen Coder.
-    # "mistralai/Mistral-7B-Instruct-v0.2": duplicato storico della stessa famiglia (tenuta v0.3 come baseline + Ministral 3 8B).
 }
 
 
