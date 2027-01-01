@@ -47,7 +47,7 @@ def main() -> None:
     ap.add_argument("--in-file", type=Path, default=Path("outputs/0_preprocessing/leetcode_metadata.jsonl"), help="File JSONL di metadati prodotto dallo Stage 0.")
     ap.add_argument("--prompts-dir", type=Path, default=Path("prompts"), help="Cartella contenente system.txt e i template dei criteri.")
     ap.add_argument("--out-dir", type=Path, default=Path("outputs/1_generation"), help="Cartella radice in cui salvare i JSONL generati per modello.")
-    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line"], help="Criteri di copertura per cui generare i test.")
+    ap.add_argument("--criteria", nargs="+", choices=["line", "branch", "path"], default=["line", "branch", "path"], help="Criteri di copertura per cui generare i test.")
     ap.add_argument("--model", nargs="+", default=None, help="Uno o più modelli da eseguire (default: tutti quelli in MODELS).")
     ap.add_argument("--temperature", type=float, default=0.0, help="Temperatura di campionamento per la generazione.")
     ap.add_argument("--max-tokens", type=int, default=1024, help="Numero massimo di token generati per task.")
