@@ -15,6 +15,8 @@ import shutil
 from collections import Counter
 from pathlib import Path
 
+from tqdm import tqdm
+
 from utils.c_ast import (
     collect_blocks_and_metrics,
     compute_difficulty,
@@ -60,11 +62,13 @@ def main() -> None:
         skipped[reason] += 1
         skipped_records.append({"folder": folder, "reason": reason})
 
-    # 3. Filtraggio, normalizzazione, verifica gcc ed analisi AST
-    for folder_name, prog_dir in programs:
+    # 3. Filtraggio, normalizzazione, verifica gcc ed analisi AST con barra di progresso
+    pbar = tqdm(programs, desc="preprocess")
+    for folder_name, prog_dir in pbar:
         src_file = pick_single_c_file(prog_dir)
         if src_file is None:
-            skip(folder_name, "files")
+            skip(folder_name, "multiple_sources")
+            pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
             continue
 
         raw_src = src_file.read_text(encoding="utf-8", errors="replace")
@@ -72,17 +76,21 @@ def main() -> None:
 
         sanity = verify_c_source(formatted_src)
         if not sanity["compile_ok"]:
-            skip(folder_name, "invalid")
+            skip(folder_name, "compile_ko")
+            pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
             continue
         if not sanity["exec_ok"]:
-            skip(folder_name, "exec")
+            skip(folder_name, "exec_ko")
+            pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
             continue
 
         if not has_external_argv_main(formatted_src):
             skip(folder_name, "no_argv_main")
+            pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
             continue
         if not uses_argv_in_main(formatted_src):
             skip(folder_name, "unused_argv")
+            pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
             continue
 
         # 4. Salvataggio del file .c normalizzato e calcolo delle metriche AST
@@ -103,15 +111,16 @@ def main() -> None:
             "excluded_main_lines": main_lines,
             "sanity": sanity,
         })
+        pbar.set_postfix(kept=len(kept_records), skipped=sum(skipped.values()), refresh=False)
 
     # 5. Scrittura del JSONL dei metadati e del dump degli scarti
     write_jsonl(args.out_file, kept_records, append=False)
     write_jsonl(args.skipped_file, skipped_records, append=False)
 
-    print(
+    tqdm.write(
         f"Generati {len(kept_records)} record in {args.out_file} e {len(kept_records)} file .c in {args.out_dir} "
-        f"(scartati {skipped['files']} file, {skipped['invalid']} non validi, "
-        f"{skipped['exec']} non eseguibili, {skipped['no_argv_main']} senza argv, "
+        f"(scartati {skipped['multiple_sources']} per sorgenti multipli, {skipped['compile_ko']} non compilabili, "
+        f"{skipped['exec_ko']} non eseguibili, {skipped['no_argv_main']} senza argv, "
         f"{skipped['unused_argv']} argv ignorato; dump in {args.skipped_file})"
     )
 
