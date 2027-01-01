@@ -24,32 +24,43 @@ CRITERIA_FILES: dict[Criterion, str] = {
 class ModelConfig:
     """Configurazione di backend e comportamento di prompt per un modello."""
 
+    system_prompt: bool
+    release_year: int
+    params_b: float
     backend: Literal["hf", "api", "gemini"]
-    system_prompt: bool = True
     base_url: str | None = None
     load_in_4bit: bool | None = None
     max_tokens: int | None = None
+    active_params_b: float | None = None
 
 
 MODELS: dict[str, ModelConfig] = {
-    "codellama/CodeLlama-7b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
-    "codellama/CodeLlama-13b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
-    "codellama/CodeLlama-34b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True),
-    "meta-llama/Meta-Llama-3-8B-Instruct": ModelConfig(backend="hf", system_prompt=True),
-    "bigcode/starcoder2-15b-instruct-v0.1": ModelConfig(backend="hf", system_prompt=False),
-    "google/gemma-1.1-2b-it": ModelConfig(backend="hf", system_prompt=True),
-    "google/gemma-1.1-7b-it": ModelConfig(backend="hf", system_prompt=False),
-    "google/codegemma-7b-it": ModelConfig(backend="hf", system_prompt=True),
-    "deepseek-ai/deepseek-coder-1.3b-instruct": ModelConfig(backend="hf", system_prompt=True, max_tokens=256),
-    "deepseek-ai/deepseek-coder-6.7b-instruct": ModelConfig(backend="hf", system_prompt=True),
-    "deepseek-ai/deepseek-coder-33b-instruct": ModelConfig(backend="hf", system_prompt=True),
-    "mistralai/Mistral-7B-Instruct-v0.2": ModelConfig(backend="hf", system_prompt=True),
-    "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False),
-    "Qwen/CodeQwen1.5-7B-Chat": ModelConfig(backend="hf", system_prompt=True),
-    # Modello Gemini attivo nel setup corrente:
-    "gemini-3.5-flash-lite": ModelConfig(backend="gemini", system_prompt=True),
-    # Esempio API OpenAI-compatible (richiede credito/endpoint attivo):
-    # "gpt-4o-mini": ModelConfig(backend="api", system_prompt=True, base_url="https://api.openai.com/v1"),
+    # --- Fascia ~1B–2B ---
+    "deepseek-ai/deepseek-coder-1.3b-instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2023, params_b=1.3),
+    "google/gemma-1.1-2b-it": ModelConfig(backend="hf", system_prompt=False, release_year=2024, params_b=2.0),
+    # --- Fascia ~7B–8B ---
+    "meta-llama/Llama-3.1-8B-Instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=8.0),
+    "mistralai/Mistral-7B-Instruct-v0.3": ModelConfig(backend="hf", system_prompt=False, release_year=2024, params_b=7.3),
+    "mistralai/Ministral-3-8B-Instruct-2512": ModelConfig(backend="hf", system_prompt=True, release_year=2025, params_b=8.0),
+    "deepseek-ai/deepseek-coder-6.7b-instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=6.7),
+    "Qwen/CodeQwen1.5-7B-Chat": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=7.0),
+    "Qwen/Qwen2.5-Coder-7B-Instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=7.6),
+    "Qwen/Qwen3-8B": ModelConfig(backend="hf", system_prompt=True, release_year=2025, params_b=8.2),
+    # --- Fascia ~12B–24B (4-bit / MoE su RTX 4090) ---
+    "codellama/CodeLlama-13b-Instruct-hf": ModelConfig(backend="hf", system_prompt=True, release_year=2023, params_b=13.0, load_in_4bit=True), 
+    "deepseek-ai/DeepSeek-Coder-V2-Lite-Instruct": ModelConfig(backend="hf", system_prompt=True, release_year=2024, params_b=15.7, active_params_b=2.4, load_in_4bit=True ),
+    "bigcode/starcoder2-15b-instruct-v0.1": ModelConfig(backend="hf", system_prompt=False, release_year=2024, params_b=15.0, load_in_4bit=True),
+    "google/gemma-4-12b-it": ModelConfig(backend="hf", system_prompt=True, release_year=2026, params_b=12.0, load_in_4bit=True),
+    # --- Riferimento remoto (ceiling API) ---
+    "gemini-3.5-flash-lite": ModelConfig(backend="gemini", system_prompt=True, release_year=2026, params_b=0.0),
+    # --- MODELLI ORIGINALI SCARTATI ---
+    # "codellama/CodeLlama-7b-Instruct-hf": troppo vecchio (2023) e superato da CodeQwen1.5 / Qwen2.5-Coder.
+    # "codellama/CodeLlama-34b-Instruct-hf": troppo grande per una RTX 4090 (24 GB) in fp16/bf16.
+    # "meta-llama/Meta-Llama-3-8B-Instruct": sostituito da meta-llama/Llama-3.1-8B-Instruct (stessa taglia, contesto e training aggiornati).
+    # "deepseek-ai/deepseek-coder-33b-instruct": troppo grande per una RTX 4090 (24 GB) in fp16/bf16.
+    # "google/gemma-1.1-7b-it": troppo vecchio (sostituito da google/gemma-4-12b-it).
+    # "google/codegemma-7b-it": famiglia non più aggiornata e poco competitiva rispetto a Qwen Coder.
+    # "mistralai/Mistral-7B-Instruct-v0.2": duplicato storico della stessa famiglia (tenuta v0.3 come baseline + Ministral 3 8B).
 }
 
 
