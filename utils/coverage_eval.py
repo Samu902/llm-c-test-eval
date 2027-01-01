@@ -267,7 +267,7 @@ def evaluate_gcov_row(row: dict, criterion: str, timeout: float) -> dict:
                     [str(exe_file), *args],
                     cwd=tmp_dir,
                     capture_output=True,
-                    text=True,
+                    #text=True,
                     timeout=timeout,
                 )
                 if run.returncode != 0:
