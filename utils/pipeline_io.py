@@ -23,9 +23,15 @@ def read_jsonl(path: Path) -> list[dict]:
     """Legge un file JSONL ignorando eventuali righe vuote."""
     if not path.is_file():
         return []
+    raw = path.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # Fallback su cp1252/latin-1 oppure sostituzione sicura per righe sporche
+        text = raw.decode("utf-8", errors="replace")
     records: list[dict] = []
     # Scorre il file riga per riga per tollerare eventuale trailing newline o righe bianche
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if line.strip():
             records.append(json.loads(line))
     return records
